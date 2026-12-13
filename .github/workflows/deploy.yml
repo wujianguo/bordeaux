@@ -79,8 +79,8 @@ jobs:
                 CF_VERSION_METADATA: bindings.versionMetadata(),
                 FILES: bindings.r2({ name: 'bordeaux-files' }),
                 BORDEAUX_URL: bindings.text('https://board.apphub.work'),
-                BORDEAUX_GITHUB_ORG: bindings.text(''),
-                GITHUB_CLIENT_ID: bindings.text(''),
+                BORDEAUX_GITHUB_ORG: bindings.text('InteraAI'),
+                GITHUB_CLIENT_ID: bindings.text('Iv23liMPk6VLxLaNdFzC'),
               },
               exports: {
                 BoardDO: exports.durableObject({ storage: 'sqlite' }),
@@ -143,8 +143,8 @@ jobs:
             CF_VERSION_METADATA: { type: 'version-metadata' },
             FILES: { type: 'r2', name: 'bordeaux-files' },
             BORDEAUX_URL: { type: 'text', value: 'https://board.apphub.work' },
-            BORDEAUX_GITHUB_ORG: { type: 'text', value: '' },
-            GITHUB_CLIENT_ID: { type: 'text', value: '' },
+            BORDEAUX_GITHUB_ORG: { type: 'text', value: 'InteraAI' },
+            GITHUB_CLIENT_ID: { type: 'text', value: 'Iv23liMPk6VLxLaNdFzC' },
           })
           assert.deepEqual(config.exports, {
             BoardDO: { type: 'durable-object', storage: 'sqlite' },
