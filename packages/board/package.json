@@ -1,0 +1,19 @@
+{
+  "name": "@dosu/bordeaux-board",
+  "private": true,
+  "description": "Self-hosted bordeaux board at board.apphub.work",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev -- --var BORDEAUX_DEV:1 --var BORDEAUX_URL:http://127.0.0.1:8787",
+    "check": "cf build",
+    "deploy": "cf deploy"
+  },
+  "dependencies": {
+    "@dosu/bordeaux": "workspace:*",
+    "@vercel/board": "0.78.0"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0",
+    "wrangler": "^4.168.0"
+  }
+}
