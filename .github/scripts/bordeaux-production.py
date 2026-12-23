@@ -75,7 +75,10 @@ class NoRedirect(HTTPRedirectHandler):
 def public_checks():
     evidence = {}
     for path in ['/', '/.well-known/board', '/inspect/login']:
-        request = Request(URL + path)
+        # Cloudflare rejects urllib's default User-Agent with edge error 1010.
+        request = Request(URL + path, headers={
+            'User-Agent': 'bordeaux-production-check/1.0 (+https://github.com/wujianguo/bordeaux)',
+        })
         try:
             response = build_opener(NoRedirect).open(request, timeout=30)
         except HTTPError as error:
