@@ -1,9 +1,10 @@
 // `durable()`: bordeaux's Backend for upstream's board(). Each protocol method runs in the board's
 // Durable Object; `discovery` and `me` need nothing the board keeps, so the Worker answers them.
 import { retried } from '../engine/reload.ts'
-import { HttpError, type Backend, type BoardBinding, type Caller, type Discovery, type Me } from '@vercel/board'
-import { identityOf, toWire } from '../engine/identity.ts'
+import { HttpError, type Backend, type BoardBinding, type Caller, type Discovery, type Me, type Protocol } from '@vercel/board'
+import { decidedAt, identityOf, toWire } from '../engine/identity.ts'
 import { actorAbove } from '../upstream/contract/profiles.ts'
+import { VERSION } from '../upstream/version.ts'
 import type { Envelope } from '../engine/do.ts'
 import type { BordeauxEnv } from './env.ts'
 import { directory } from './auth.ts'
@@ -11,14 +12,13 @@ import { createTrust } from './trust.ts'
 import { Lru } from './lru.ts'
 import { boardUrl, type Team } from './team.ts'
 
+type In<M extends keyof Protocol> = Protocol[M]['input']
+
 /** Which code is calling a board's DO: it reloads when this is newer than its own. */
 export const callerVersion = (env: BordeauxEnv) => (env.CF_VERSION_METADATA ? { id: env.CF_VERSION_METADATA.id, timestamp: env.CF_VERSION_METADATA.timestamp } : undefined)
 
-/** The upstream version bordeaux speaks the protocol of (spec 00). */
-export const UPSTREAM_VERSION = '0.78.0'
-
 /** Every protocol method, as upstream's src/api/protocol.ts lists them at the pinned commit. */
-const METHODS = 'discovery me inboxItems inboxEvents addInboxItem removeInboxItem markInboxItem snoozeInboxItem follow unfollow follows channels createChannel actors channelMessages threads message post posted edit delete react label schedule schedules cancelSchedule createSync syncs removeSync tasks createTask createTasks createdTasks claimReadyTask claimTask renewTask releaseTask completeTask failTask blockTask unblockTask reopenTask assignTask setTaskNeeds cancelTask grants createGrant createGrants updateGrant explain revokeGrant schemas schema createSchema upload attachment uploadStart uploadFinish watchers register matches ack events typing listTyping readSource joinSource synced linked syncImport syncReceipt syncThread syncFind syncCopies inboxPush inboxNext inboxAck inbox'.split(' ')
+const METHODS = 'discovery me inboxItems inboxEvents addInboxItem removeInboxItem markInboxItem snoozeInboxItem follow unfollow follows channels createChannel renameChannel actors channelMessages threads message post posted edit delete react label schedule schedules cancelSchedule createSync syncs removeSync tasks createTask createTasks createdTasks claimReadyTask claimTask renewTask releaseTask completeTask failTask blockTask unblockTask reopenTask assignTask setTaskNeeds cancelTask grants createGrant createGrants updateGrant explain revokeGrant schemas schema createSchema upload attachment uploadStart uploadFinish watchers register matches ack events typing listTyping readSource joinSource synced linked syncImport syncReceipt syncThread syncFind syncCopies inboxPush inboxNext inboxAck inbox'.split(' ')
 
 /** What a board here answers a managed sync's routes: it runs none, and Vercel's board does (upstream a2.ts `noManagedSync`). */
 const noManagedSync = () => new HttpError(501, 'no_managed_sync', "this board runs no syncs of its own: Vercel's board does, and a bordeaux board syncs what its deployment's configure() names, or a hosted team's bdx sync rows")
@@ -46,7 +46,7 @@ export function durable(env: BordeauxEnv, current: () => Team, name: string | nu
   const version = callerVersion(env)
 
   const discovery = async (): Promise<Discovery> => ({
-    version: UPSTREAM_VERSION,
+    version: VERSION, // the pin's: the protocol bordeaux speaks (spec 00)
     url,
     audience: url,
     team_id: null,
@@ -120,6 +120,8 @@ export function durable(env: BordeauxEnv, current: () => Team, name: string | nu
   const GRANT_METHODS = ['grants', 'createGrant', 'createGrants', 'updateGrant', 'explain', 'revokeGrant'] as const
   const local: Record<string, (caller: Caller, input: never) => Promise<unknown>> = { discovery, me, events }
   for (const method of GRANT_METHODS) local[method] = (caller, input) => (trust[method] as (identity: unknown, input: unknown) => Promise<unknown>)(identityOf(caller), input)
+  // A rename writes grants' lines with the channel's: judged here as a grant write is, appended in the board's DO.
+  local.renameChannel = (caller, input: In<'renameChannel'>) => trust.renameChannel(identityOf(caller), input, (lines) => remote('renameChannel')(caller, { ...input, lines }))
 
   // A direct upload's URL is the board's own: the Worker takes its bytes (spec 08, "Files").
   local.uploadStart = async (caller, input) => {
@@ -139,7 +141,12 @@ export function durable(env: BordeauxEnv, current: () => Team, name: string | nu
     routes: [],
     // The board lives here: board() lets its people in by the grants it keeps.
     keeps: true,
-    trust: { grants: () => trust.stored() },
+    trust: {
+      grants: () => trust.stored(),
+      // The newest rename the grants it was decided from had goes with an access to the board's DO,
+      // which decides it again if one landed since (upstream a2.ts `agreed`).
+      decided: (access, grants) => decidedAt(access, trust.renamedIn(grants)),
+    },
     bind(given: BoardBinding) {
       if (binding) throw new Error('durable: this backend already serves a board: create one per board()')
       binding = given
