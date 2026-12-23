@@ -10,10 +10,12 @@ import { ref } from '../upstream/server/feed.ts'
 import { indexOf } from '../upstream/server/feed.ts'
 import { bindingOf } from '../worker/backend.ts'
 import { boardOf } from '../worker/boards.ts'
-import { envTeam, newerSync, type Team } from '../worker/team.ts'
+import { configOf } from '../worker/config.ts'
+import { boardUrl, envTeam, newerSync, type Team } from '../worker/team.ts'
 import { bytes } from '../worker/limits.ts'
 import { registry } from '../worker/registry.ts'
 import { DESTROYED } from '../worker/directory.ts'
+import { scheduledAccess } from '../worker/guests.ts'
 import { fromWire, type WireIdentity } from './identity.ts'
 import type { Collected, DeadLetter, Failure, Health } from './engine.ts'
 import type { Redaction } from './redact.ts'
@@ -39,7 +41,7 @@ export type WireError = { status: number; code: string; message: string; hint?: 
 export type Envelope = { ok: true; value: unknown } | { ok: false; error: WireError }
 
 /** The methods this board answers itself; the rest answer 501. */
-const KEPT = ['channels', 'createChannel', 'actors', 'channelMessages', 'threads', 'message', 'posted', 'post', 'edit', 'delete', 'react', 'label', 'events', 'schemas', 'schema', 'createSchema', 'upload', 'uploadStart', 'uploadFinish', 'attachment', 'schedule', 'schedules', 'cancelSchedule', 'tasks', 'createTask', 'createTasks', 'createdTasks', 'claimReadyTask', 'claimTask', 'renewTask', 'releaseTask', 'completeTask', 'failTask', 'blockTask', 'unblockTask', 'reopenTask', 'assignTask', 'setTaskNeeds', 'cancelTask', 'watchers', 'register', 'matches', 'ack', 'synced', 'linked', 'syncImport', 'syncReceipt', 'syncThread', 'syncFind', 'syncCopies', 'inboxPush', 'inboxNext', 'inboxAck', 'inbox', 'typing', 'listTyping', 'readSource', 'joinSource', 'inboxItems', 'inboxEvents', 'addInboxItem', 'removeInboxItem', 'markInboxItem', 'snoozeInboxItem', 'follow', 'unfollow', 'follows'] as const
+const KEPT = ['channels', 'createChannel', 'renameChannel', 'actors', 'channelMessages', 'threads', 'message', 'posted', 'post', 'edit', 'delete', 'react', 'label', 'events', 'schemas', 'schema', 'createSchema', 'upload', 'uploadStart', 'uploadFinish', 'attachment', 'schedule', 'schedules', 'cancelSchedule', 'tasks', 'createTask', 'createTasks', 'createdTasks', 'claimReadyTask', 'claimTask', 'renewTask', 'releaseTask', 'completeTask', 'failTask', 'blockTask', 'unblockTask', 'reopenTask', 'assignTask', 'setTaskNeeds', 'cancelTask', 'watchers', 'register', 'matches', 'ack', 'synced', 'linked', 'syncImport', 'syncReceipt', 'syncThread', 'syncFind', 'syncCopies', 'inboxPush', 'inboxNext', 'inboxAck', 'inbox', 'typing', 'listTyping', 'readSource', 'joinSource', 'inboxItems', 'inboxEvents', 'addInboxItem', 'removeInboxItem', 'markInboxItem', 'snoozeInboxItem', 'follow', 'unfollow', 'follows'] as const
 type Kept = (typeof KEPT)[number]
 
 /**
@@ -108,6 +110,14 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
     return this.reloader.spell(async () => {
       await this.engine.ready
       return this.engine.accessState()
+    })
+  }
+
+  /** The board's channels' paths, and the grants with the access session's head: what the Worker judges a rename on. */
+  async renameState() {
+    return this.reloader.spell(async () => {
+      await this.engine.ready
+      return this.engine.renameState()
     })
   }
 
@@ -197,7 +207,7 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
   }
 
   /** Runs every timer that's due: a schedule's send (spec 05). A send that fails is tried again later. */
-  async alarm() {
+  override async alarm() {
     return this.reloader.spell(() => this.alarmed())
   }
 
@@ -308,6 +318,17 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
     })
   }
 
+  /**
+   * The channel each of `ids` is in now (a rename moves a message without changing it), and the
+   * newest rename that answer includes, which the TailDO may not have followed yet.
+   */
+  async tailChannelsOf(ids: number[]) {
+    return this.reloader.spell(async () => {
+      await this.engine.ready
+      return this.engine.channelsOf(ids)
+    })
+  }
+
   /** Messages as they were at `index`. */
   async tailMessagesAt(ids: number[], index: number) {
     return this.reloader.spell(async () => {
@@ -348,6 +369,11 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
   async gc(): Promise<Collected> {
     await this.engine.ready
     return this.reloader.spell(() => this.engine.gc())
+  }
+
+  /** Ends what a guest taken off this board had waiting to send (spec 11). */
+  async guestRemoved(principal: string): Promise<number> {
+    return this.reloader.spell(() => this.engine.endSchedulesOf(principal))
   }
 
   /** What the board's queues gave up on after their last try, newest first. */
@@ -394,8 +420,14 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
     const target = this.engine.wakeTarget(timer.payload.owner)
     if (!target) return
     // A hosted team's wakes past its limit wait: one wake covers every match until it goes.
-    if (await this.throttled(this.boardRef().team)) return this.engine.later(timer, Date.now() + 10_000)
-    const response = await fetch(new URL('wake', target.url.endsWith('/') ? target.url : `${target.url}/`), { method: 'POST', headers: { 'x-board-watchers': target.hash } })
+    const { team, name } = this.boardRef()
+    if (await this.throttled(team)) return this.engine.later(timer, Date.now() + 10_000)
+    const url = new URL('wake', target.url.endsWith('/') ? target.url : `${target.url}/`)
+    const extra = team ? await configOf(this.env).wakeHeaders?.(url, { team: team.id, name, url: boardUrl(team, name) }) : undefined
+    const headers = new Headers(extra)
+    headers.set('x-board-watchers', target.hash)
+    // Never forward the deployment's credentials to a redirect target.
+    const response = await fetch(url, { method: 'POST', headers, redirect: extra ? 'manual' : 'follow' })
     if (!response.ok && response.status !== 202) throw new Error(`${target.url} answered ${response.status} to a wake`)
   }
 
@@ -547,7 +579,7 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
     boardOf(this.env, team, name)
     const binding = bindingOf(team.id, name)
     if (!binding) throw new Error('the board has no binding to send through')
-    const access = await binding.accessNow(schedule.as.principal)
+    const access = await scheduledAccess(this.env, team, name, schedule, await binding.accessNow(schedule.as.principal))
     if (!access) return this.engine.endSchedule(id, 'revoked')
     const handle = binding.handle({ identity: { ...schedule.as, principal: { ...schedule.as.principal, access } }, origin: { via: { kind: 'schedule', id }, schedule: { id, n } } })
     // A retry after the post landed gets the same ID, so the board hands back the message it already posted.
@@ -605,7 +637,12 @@ export class BoardDO extends DurableObject<BordeauxEnv> {
       }
       // `tasks` is the task list's method; the engine names it apart from its task store.
       const run = (method === 'tasks' ? this.engine.tasksList : this.engine[method]) as (caller: ReturnType<typeof fromWire>, input: unknown) => Promise<unknown>
-      const value = await run.call(this.engine, caller, input)
+      // With an access of one moment with the board's channels: decided again after a rename it didn't have.
+      const value = await this.engine.agreed(method, wire, (as, again) => {
+        // What runs again answers what's there and doesn't wait again (upstream a2.ts).
+        const asked = input as { wait?: number } | undefined
+        return run.call(this.engine, as, again && asked?.wait ? { ...asked, wait: 0 } : input)
+      })
       // A file counts at once, so a burst of uploads can't wait out the minute.
       if (limits) this.usage.files += sizeOf(method, input)
       return { ok: true, value }

@@ -11,7 +11,7 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const PIN = { version: '0.78.0', commit: 'ea1003c5bcd22d620e562db21700fb5c6bb50ccd' }
+export const PIN = { version: '0.87.1', commit: '30ec6de38d5bf17ce2b7999d0e2ed4347e784c7b' }
 
 export const FILES = [
   // The board's data model: events, folds, and what they're made of.
@@ -48,6 +48,8 @@ export const FILES = [
   'server/grants.ts',
   'server/auth.ts',
   'server/file-names.ts',
+  // What one instance knows of a channel's renames, so an access decided before one is decided again.
+  'server/renames.ts',
   'client/ids.ts',
   // An app's board() on a bordeaux board (@dosu/bordeaux/app): upstream's http() backend, the SDK
   // client it forwards through, and the wake-up handling vercel() registers with.

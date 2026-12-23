@@ -5,12 +5,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,17 +19,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.6.2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # pnpm's version is package.json's packageManager.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      - name: Verify the packaged CLI against a fresh board
+        run: |
+          set -euo pipefail
+          V=.claude/skills/verify-bordeaux/verify.mjs
+          eval "$(node "$V" up)"
+          trap 'node "$V" down' EXIT
+          node "$V" doctor
+          node "$V" bdx -- post deployment-check 'actions smoke check' --json
+          node "$V" bdx --as 2:bea -- read deployment-check --json > "$RUNNER_TEMP/bordeaux-read.json"
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          const data = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bordeaux-read.json`))
+          assert.equal(data.threads[0].message.text, 'actions smoke check')
+          EOF
+      - name: Save packaged CLI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-verification-${{ github.run_id }}-${{ github.workflow }}
+          path: .verify/
+          include-hidden-files: true
+          if-no-files-found: warn
       # Every group must pass, sync included: a fresh `cf dev` board per run.
       - run: pnpm --filter @dosu/bordeaux conformance --groups core,paging,search,schedules,tasks,inbox,grants,schemas,attachments,watchers,sync,typing
       # The same against a hosted team at its own subdomain (spec 09).

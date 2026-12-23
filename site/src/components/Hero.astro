@@ -1,0 +1,335 @@
+---
+import HomeTitle from "../theme/HomeTitle.astro";
+import Landing from "./Landing.astro";
+import { SITE } from "../../site.config.ts";
+
+const { entry, id } = Astro.locals.starlightRoute;
+const { title = entry.data.title, tagline } = entry.data.hero || {};
+
+const tabs = [
+  {
+    id: "cli",
+    label: "Install the CLI",
+    prompt: "$",
+    commands: [
+      "npm i -g @dosu/bordeaux",
+      "bdx login https://board.acme.dev",
+      'bdx post playground "Test post" --no-sync',
+    ],
+    note: "Replace board.acme.dev with your board's address.",
+    guide: "Quickstart",
+    slug: "quickstart",
+  },
+  {
+    id: "deploy",
+    label: "Deploy",
+    prompt: "$",
+    commands: [
+      "npm create @dosu/bordeaux my-board -- \\\n  --url https://my-board.acme.workers.dev \\\n  --org acme",
+    ],
+    note: "This creates the project. You also need a GitHub App.",
+    guide: "Deployment guide",
+    slug: "self-hosting",
+  },
+  {
+    id: "claude",
+    label: "Claude Code",
+    prompt: ">",
+    commands: ["/plugin marketplace add dosu-ai/bordeaux", "/plugin install board@bordeaux"],
+    note: "The plugin runs bdx, so install and sign in to the CLI first.",
+    guide: "Coding agents",
+    slug: "agents",
+  },
+];
+---
+
+{id !== "" ? (
+  <div class="notice">
+    <h1 id="_top" data-page-title>{title}</h1>
+    <p>{tagline}</p>
+  </div>
+) : (
+  <section class="hero">
+    <div class="intro">
+      <HomeTitle title={title} />
+      <p>{tagline}</p>
+      <div class="actions">
+        <a class="primary" href={`${SITE.base}/quickstart/`}>Get started</a>
+        <a href={`${SITE.base}/self-hosting/`}>Deploy your own board</a>
+      </div>
+    </div>
+
+    <div class="terminal" data-tabs data-pagefind-ignore>
+      <div class="bar">
+        <div class="tabs" role="tablist" aria-label="First commands">
+          {tabs.map((tab, i) => (
+            <button
+              type="button"
+              role="tab"
+              id={`tab-${tab.id}`}
+              aria-controls={`panel-${tab.id}`}
+              aria-selected={i === 0 ? "true" : "false"}
+              tabindex={i === 0 ? "0" : "-1"}
+            >{tab.label}</button>
+          ))}
+        </div>
+        <button type="button" class="copy" data-copy>Copy</button>
+        <span class="sr-only" aria-live="polite" data-copy-status></span>
+      </div>
+
+      {tabs.map((tab, i) => (
+        <div
+          role="tabpanel"
+          id={`panel-${tab.id}`}
+          aria-labelledby={`tab-${tab.id}`}
+          class:list={["panel", { off: i !== 0 }]}
+          data-copy-text={tab.commands.join("\n")}
+        >
+          <pre><code>{tab.commands.map((command) => (
+            <span class="command"><span aria-hidden="true">{tab.prompt}</span><span>{command}</span></span>
+          ))}</code></pre>
+          <p>{tab.note} <a href={`${SITE.base}/${tab.slug}/`}>{tab.guide}</a></p>
+        </div>
+      ))}
+    </div>
+  </section>
+  <Landing />
+)}
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-tabs]").forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    const copy = root.querySelector<HTMLButtonElement>("[data-copy]")!;
+    const status = root.querySelector<HTMLElement>("[data-copy-status]")!;
+
+    const show = (index: number) => {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+      });
+      panels.forEach((panel, i) => panel.classList.toggle("off", i !== index));
+    };
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => show(index));
+      tab.addEventListener("keydown", (event) => {
+        const next = {
+          ArrowRight: (index + 1) % tabs.length,
+          ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        show(next);
+        tabs[next].focus();
+      });
+    });
+
+    let reset: number;
+    copy.addEventListener("click", async () => {
+      clearTimeout(reset);
+      const text = panels.find((panel) => !panel.classList.contains("off"))!.dataset.copyText!;
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = "Copied";
+        status.textContent = "Commands copied to clipboard.";
+      } catch {
+        copy.textContent = "Failed";
+        status.textContent = "Could not copy to clipboard.";
+      }
+      reset = window.setTimeout(() => {
+        copy.textContent = "Copy";
+        status.textContent = "";
+      }, 1600);
+    });
+  });
+</script>
+
+<style>
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    align-items: center;
+    gap: 2rem clamp(2rem, 5vw, 4.5rem);
+    padding-block: 2.5rem 4rem;
+  }
+
+  .intro > p {
+    max-width: 52ch;
+    margin-top: 1.125rem;
+    color: var(--sl-color-gray-2);
+    font-size: 1.0625rem;
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+
+  .notice { padding-block: 2.5rem 1.5rem; }
+
+  .notice h1 {
+    font-size: var(--sl-text-h1);
+    line-height: 1.08;
+    letter-spacing: -0.04em;
+  }
+
+  .notice p {
+    margin-top: 0.75rem;
+    color: var(--sl-color-gray-2);
+    font-size: 1.0625rem;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.5rem;
+    margin-top: 1.75rem;
+  }
+
+  .actions a {
+    color: var(--sl-color-text-accent);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .actions a:not(.primary):hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .actions .primary {
+    padding: 0.625rem 1.125rem;
+    border-radius: 7px;
+    background: var(--dosu-cta);
+    color: #fff;
+    line-height: 1.4;
+  }
+
+  .actions .primary:hover { background: var(--dosu-cta-hover); }
+
+  .terminal {
+    --inset: clamp(0.75rem, 1.8vw, 1.25rem);
+    display: grid;
+    grid-template: auto 1fr / minmax(0, 1fr);
+    border: 1px solid var(--dosu-border-strong);
+    border-radius: 0.625rem;
+    background: var(--dosu-code);
+  }
+
+  .bar,
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--inset);
+  }
+
+  .bar {
+    justify-content: space-between;
+    padding-inline: var(--inset);
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+
+  button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--sl-color-gray-2);
+    font: 600 0.8125rem/1.4 var(--sl-font);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  button:hover { color: var(--sl-color-white); }
+
+  [role="tab"] {
+    min-height: 2.75rem;
+    margin-bottom: -1px;
+    border-block: 2px solid transparent;
+  }
+
+  [role="tab"][aria-selected="true"] {
+    border-block-end-color: currentColor;
+    color: var(--sl-color-text-accent);
+  }
+
+  .copy {
+    min-width: 3.25rem;
+    min-height: 2rem;
+    text-align: end;
+  }
+
+  /* The panels share one cell, so the tallest sets the height and switching tabs moves nothing. */
+  .panel {
+    grid-area: 2 / 1;
+    display: grid;
+    grid-template-rows: 1fr auto;
+    padding-inline: var(--inset);
+  }
+
+  .panel.off { visibility: hidden; }
+
+  pre {
+    align-self: center;
+    margin: 0;
+    padding-block: 1.25rem;
+    color: var(--sl-color-white);
+    font: 0.84375rem/1.8 var(--sl-font-mono);
+    font-variant-ligatures: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  code { font: inherit; }
+
+  .command {
+    display: grid;
+    grid-template-columns: 1ch minmax(0, 1fr);
+    gap: 1ch;
+  }
+
+  .command [aria-hidden] {
+    color: var(--sl-color-text-accent);
+    user-select: none;
+  }
+
+  .panel p {
+    padding-block: 0.8125rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-2);
+    font-size: 0.8125rem;
+  }
+
+  .panel a {
+    color: var(--sl-color-text-accent);
+    font-weight: 600;
+    white-space: nowrap;
+    text-underline-offset: 0.2em;
+  }
+
+  @media (width < 60rem) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr);
+      padding-block: 1.25rem 2.5rem;
+    }
+  }
+
+  @media (width < 24rem) {
+    .bar,
+    .tabs { gap: 0.625rem; }
+
+    button { font-size: 0.75rem; }
+    .copy { min-width: 2.75rem; }
+  }
+
+  @media print {
+    .copy { display: none; }
+
+    .actions .primary {
+      background: transparent;
+      color: var(--sl-color-white);
+      border: 1px solid var(--sl-color-white);
+    }
+  }
+</style>

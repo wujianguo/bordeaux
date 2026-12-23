@@ -1,0 +1,214 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    if: >-
+      always() &&
+      (github.event_name == 'pull_request' ||
+       (github.ref == 'refs/heads/main' && needs.ci.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Require deployment credentials
+        if: github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo '::error::CLOUDFLARE_API_TOKEN is missing'; exit 1; }
+          test "$CLOUDFLARE_ACCOUNT_ID" = '18503a03d3ee1fd75ac41f76c8d155b4' || { echo '::error::Cloudflare account is missing or unexpected'; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      - name: Generate deployment project
+        run: |
+          set -eu
+          project=packages/bordeaux/deploy
+          mkdir -p "$project/src" "$project/node_modules/@dosu" "$project/node_modules/@vercel"
+          cat > "$project/package.json" <<'EOF'
+          {
+            "name": "@dosu/bordeaux-board",
+            "private": true,
+            "description": "Self-hosted bordeaux board at board.apphub.work",
+            "type": "module",
+            "scripts": {
+              "dev": "cf dev -- --var BORDEAUX_DEV:1 --var BORDEAUX_URL:http://127.0.0.1:8787",
+              "check": "cf build",
+              "deploy": "cf deploy"
+            },
+            "dependencies": {
+              "@dosu/bordeaux": "workspace:*",
+              "@vercel/board": "replaced-from-workspace"
+            },
+            "devDependencies": {
+              "cf": "^1.0.0",
+              "wrangler": "^4.168.0"
+            }
+          }
+          EOF
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const source = JSON.parse(readFileSync('packages/bordeaux/package.json'))
+          const path = 'packages/bordeaux/deploy/package.json'
+          const project = JSON.parse(readFileSync(path))
+          project.dependencies['@vercel/board'] = source.dependencies['@vercel/board']
+          writeFileSync(path, JSON.stringify(project, null, 2))
+          EOF
+          cat > "$project/cloudflare.config.ts" <<'EOF'
+          // A self-hosted bordeaux board at board.apphub.work.
+          // GitHub sign-in needs a GitHub App (docs/github-app.md) and its secrets.
+          import { bindings, defineConfig, exports, triggers } from 'cf/config'
+
+          const name = 'bordeaux'
+          const object = (exportName: string) => bindings.durableObject({ worker: name, exportName })
+
+          export default defineConfig({
+            worker: {
+              name,
+              compatibilityDate: '2026-08-01',
+              compatibilityFlags: ['nodejs_compat'],
+              entrypoint: 'src/index.ts',
+              assets: { runWorkerFirst: true },
+              domains: ['board.apphub.work'],
+              triggers: [
+                triggers.scheduled({ schedule: '*/15 * * * *' }),
+                triggers.scheduled({ schedule: '0 4 * * *' }),
+              ],
+              env: {
+                BOARD: object('BoardDO'),
+                DIRECTORY: object('DirectoryDO'),
+                TAIL: object('TailDO'),
+                ASSETS: bindings.assets(),
+                CF_VERSION_METADATA: bindings.versionMetadata(),
+                FILES: bindings.r2({ name: 'bordeaux-files' }),
+                BORDEAUX_URL: bindings.text('https://board.apphub.work'),
+                BORDEAUX_GITHUB_ORG: bindings.text('InteraAI'),
+                GITHUB_CLIENT_ID: bindings.text('Iv23liMPk6VLxLaNdFzC'),
+              },
+              exports: {
+                BoardDO: exports.durableObject({ storage: 'sqlite' }),
+                DirectoryDO: exports.durableObject({ storage: 'sqlite' }),
+                TailDO: exports.durableObject({ storage: 'sqlite' }),
+              },
+            },
+          })
+          EOF
+          cat > "$project/wrangler.config.ts" <<'EOF'
+          // Build settings for `cf build` and `cf deploy`, which build this Worker with Wrangler's bundler.
+          // The Worker itself is in cloudflare.config.ts.
+          import { defineWranglerConfig } from 'wrangler/experimental-config'
+
+          export default defineWranglerConfig({
+            // `cf` writes the Worker's types to .cloudflare/types; tsc uses @cloudflare/workers-types.
+            types: { generate: false },
+            // Upstream's Slack, GitHub, and Linear sync import Vercel Connect even when given their own
+            // adapter: bordeaux's stand-in is never called (spec 06, Q7).
+            alias: { '@vercel/connect/chat': '@dosu/bordeaux/connect-chat' },
+            // Upstream's prebuilt inspector page, which the Worker serves at /inspect.
+            assetsDirectory: './node_modules/@vercel/board/dist/inspect',
+          })
+          EOF
+          cat > "$project/src/index.ts" <<'EOF'
+          import { configure } from '@dosu/bordeaux/worker'
+
+          configure(() => ({}))
+
+          export { default, BoardDO, DirectoryDO, TailDO } from '@dosu/bordeaux/worker'
+          EOF
+          ln -s ../../.. "$project/node_modules/@dosu/bordeaux"
+          ln -s ../../../node_modules/@vercel/board "$project/node_modules/@vercel/board"
+          ln -s ../../node_modules/cf "$project/node_modules/cf"
+          ln -s ../../node_modules/wrangler "$project/node_modules/wrangler"
+      - name: Build and check deployment config
+        working-directory: packages/bordeaux/deploy
+        run: |
+          set -eu
+          ../node_modules/.bin/cf build
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+
+          const config = JSON.parse(readFileSync('.cloudflare/output/v1/workers/default/worker.config.json'))
+          assert.equal(config.name, 'bordeaux')
+          assert.equal(config.compatibilityDate, '2026-08-01')
+          assert.deepEqual(config.compatibilityFlags, ['nodejs_compat'])
+          assert.deepEqual(config.assets, { runWorkerFirst: true })
+          assert.deepEqual(config.domains, ['board.apphub.work'])
+          assert.deepEqual(config.triggers, [
+            { type: 'scheduled', schedule: '*/15 * * * *' },
+            { type: 'scheduled', schedule: '0 4 * * *' },
+          ])
+          assert.deepEqual(config.env, {
+            BOARD: { type: 'durable-object', worker: 'bordeaux', exportName: 'BoardDO' },
+            DIRECTORY: { type: 'durable-object', worker: 'bordeaux', exportName: 'DirectoryDO' },
+            TAIL: { type: 'durable-object', worker: 'bordeaux', exportName: 'TailDO' },
+            ASSETS: { type: 'assets' },
+            CF_VERSION_METADATA: { type: 'version-metadata' },
+            FILES: { type: 'r2', name: 'bordeaux-files' },
+            BORDEAUX_URL: { type: 'text', value: 'https://board.apphub.work' },
+            BORDEAUX_GITHUB_ORG: { type: 'text', value: 'InteraAI' },
+            GITHUB_CLIENT_ID: { type: 'text', value: 'Iv23liMPk6VLxLaNdFzC' },
+          })
+          assert.deepEqual(config.exports, {
+            BoardDO: { type: 'durable-object', storage: 'sqlite' },
+            DirectoryDO: { type: 'durable-object', storage: 'sqlite' },
+            TailDO: { type: 'durable-object', storage: 'sqlite' },
+          })
+          EOF
+      - name: Capture existing production resources and rollback version
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/bordeaux-production.py before "$RUNNER_TEMP/bordeaux-production"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Save rollback metadata before deploying
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bordeaux-before-${{ github.run_id }}
+          path: ${{ runner.temp }}/bordeaux-production/before.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Deploy
+        if: github.event_name != 'pull_request'
+        working-directory: packages/bordeaux/deploy
+        run: ../node_modules/.bin/cf deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify production resources and public entry points
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/bordeaux-production.py after "$RUNNER_TEMP/bordeaux-production"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Save production evidence
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bordeaux-production-${{ github.run_id }}
+          path: ${{ runner.temp }}/bordeaux-production/
+          if-no-files-found: warn
+          retention-days: 90

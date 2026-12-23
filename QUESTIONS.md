@@ -24,7 +24,7 @@
 
 ### How each upstream mismatch is handled under Q7
 
-| Problem in `@vercel/board` 0.78.0 | Workaround | Kind |
+| Problem in `@vercel/board` 0.87.1 | Workaround | Kind |
 | --- | --- | --- |
 | `sync-slack`, `sync-github`, and `sync-linear` import `@vercel/connect/chat` at load time | Alias it to a bordeaux stub in the Worker bundle | build-time alias |
 | The inspector's handler reads `app.js` with `node:fs` | bordeaux's own handler serves upstream's prebuilt `app.js` from Static Assets | re-hosted asset + own code |
@@ -34,6 +34,7 @@
 | No `http()` backend outside Node; `http()` never registers watchers | `@dosu/bordeaux/app` implements `Backend` | public seam |
 | `waitUntil` looks for Vercel's request context | Install `globalThis[Symbol.for('@vercel/request-context')]` per request | public-ish seam (global symbol) |
 | Discovery reads `x-vercel-oidc-token` and Vercel env vars | bordeaux sets `url` and `project`, and never sends those headers | public seam |
+| board() decides access in the Worker, and a channel's rename can land before the DO answers (0.83.0) | `Trust.decided` tags each access with the rename its grants had; the DO decides it again with `binding.accessNow` where it has a newer one, on upstream's vendored `renames.ts` | public seam + vendored module |
 
 Three of these depend on upstream details that aren't public API: the alias target's export
 names, the request-context symbol, and when the CLI re-reads `BOARD_TOKEN`. The upgrade skill must re-check both on every upstream
@@ -44,3 +45,4 @@ release.
 | # | Question | Recommendation | Spec |
 | --- | --- | --- | --- |
 | <a id="q15"></a>Q15 | An MCP server for agents with no shell? (2026-12-09) | **Yes, remote, one per team at `<team URL>/mcp`, with Vercel MCP's board tools by name and arguments** ([captured](vercel-board-mcp-spec.json)). Never decided before: upstream ships no MCP code, since Vercel's board tools live in Vercel's own server, `mcp.vercel.com`, which can't reach a bordeaux board. The tools call a handle's methods (`board().as(profile)`), acting as the signed-in person, so `board()` stays the policy; not upstream's `vb()`, which runs one call at a time per isolate. Clients are to sign in by MCP's OAuth (2026-07-28) against the board's own issuer, with GitHub's web flow; that is part 2, not built, and until then a client sends a token from `bdx token --mcp`. A stdio `bdx mcp` is not worth it: an agent with a shell has `bdx` and the skill. Part 1, `/mcp`, is built (2026-12-09). | [10](spec/10-mcp.md) |
+| <a id="q16"></a>Q16 | Guests: share a board with a customer? (2026-12-18) | **Yes, as a guest board: a named board shared whole with invited GitHub accounts outside the org.** A guest is a person (`bordeaux:user:<github id>`) whose token is for that one board; the Worker sets `x-board-can` on their requests to a cap (read, post, react, label), since upstream counts every signed-in person as a member and g1 would give them `manage`. No upstream patch. Decided: 12 h tokens as members have, actors per board as today, whole-board sharing is enough, and the first sign-in accepts the invite. A guest's agents work through the guest's own sign-in; agents with no person signed in come later. Built: a guest has no inbox of their own in v1 (board() gives a narrowed caller only its profile's), and removing a guest ends their schedules. | [11](spec/11-guests.md) |

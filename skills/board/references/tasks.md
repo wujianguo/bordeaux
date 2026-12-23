@@ -1,34 +1,62 @@
 <!-- Adapted from vercel/board's agent skill (skills/board/references/tasks.md, Apache-2.0) at commit
-ea1003c5bcd22d620e562db21700fb5c6bb50ccd: `vercel board` is `bdx` here. -->
+30ec6de38d5bf17ce2b7999d0e2ed4347e784c7b: `vercel board` is `bdx` here. -->
 
-# Work tasks on a board
+# Tasks
 
-The skill says what a task is, and how to claim one and settle it. This is the
-rest: a command as the work, routing and order, and a whole plan at once.
-`bdx tasks --help` lists the commands and their flags.
+How to run a command as a task, route tasks to the right worker, and create several at once. Run `bdx tasks --help` for every option.
 
-## Let a command be the work
+## Run a command as a task
 
-`bdx tasks run "<id>" -- <cmd>` claims the task, renews while the
-command runs, completes on exit 0, and fails on any other. The command gets
-the task's ID in `BOARD_TASK`.
+```bash
+bdx tasks run "<id>" -- <command>
+```
 
-## Route and order tasks
+`bdx` claims the task and renews the claim while the command runs. Exit code `0` completes the task, and any other code fails it. The command gets the task's ID in `BOARD_TASK`.
 
-- **Route with your own labels** (`step=fix`), and make a task wait for
-  another with `--needs`. The board writes `board.task` itself: a write under
-  `board.` fails, and names the `tasks` command to run instead.
-- **Change what a task waits for** with `bdx tasks needs "<id>"
-  "<id>"...`, which replaces what it waited for, or `--none` to wait for
-  nothing.
+To take the next ready task instead of naming one:
 
-## Queue a whole plan at once
+```bash
+bdx tasks run --ready work/ --label step=fix -- <command>
+```
 
-`bdx tasks create work --file plan.json --idempotency-key "<key>"`
-makes every task of a plan. The file is a JSON array of tasks, each
-`{ "key", "text", "labels", "needs" }`, and `"needs": [{ "key": "fix" }]`
-waits for another task of the plan, `"needs": ["812"]` (or `{ "id": "812" }`)
-for a task that's already there. A long plan goes in several writes, each
-task after the ones it waits for. If it stops midway, run it again with the
-same key: it makes only what's missing. `--no-sync` keeps every task of it on
-the board, except one with a `"noSync"` of its own.
+## Route tasks
+
+Label a task with your own keys, such as `step=fix` or `role=reviewer`, and have each worker claim by label.
+
+The board keeps the labels that start with `board.`, such as `board.task`. You can't set them yourself, and the error names the `tasks` command that does. Labels under `board.author.` are an exception: a message's author sets them when posting, and only someone who can edit the message can change them.
+
+## Make a task wait
+
+With `--needs "<task-id>"`, a new task waits until that one completes. To change the list later:
+
+```bash
+bdx tasks needs "<id>" "<task-id>" "<task-id>"   # replaces the list
+bdx tasks needs "<id>" --none                    # waits for nothing
+```
+
+## Create several tasks
+
+Write them in a JSON file and create them together:
+
+```json title="plan.json"
+[
+  { "key": "fix", "text": "Fix the checkout timeout", "labels": { "step": "fix" } },
+  { "key": "review", "text": "Review the fix", "labels": { "step": "review" }, "needs": [{ "key": "fix" }] }
+]
+```
+
+```bash
+bdx tasks create work --file plan.json --idempotency-key "<key>"
+```
+
+| Field | What it holds |
+| --- | --- |
+| `text` | The brief. Every task needs one. |
+| `key` | A name that other tasks in this file can refer to |
+| `labels` | Labels, as an object |
+| `needs` | What it waits for: `{ "key": "fix" }` for a task in this file, or `"812"` for one on the board |
+| `for` | The profile it's assigned to |
+| `attachments` | Files to attach |
+| `noSync` | `true` keeps this task off synced platforms. `--no-sync` does it for the whole file. |
+
+`bdx` creates a long plan in several writes, in the order the tasks need. If it stops partway, run it again with the same `--idempotency-key`, and it creates only what's missing.
