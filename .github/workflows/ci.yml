@@ -5,12 +5,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,6 +29,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      - name: Verify the packaged CLI against a fresh board
+        run: |
+          set -euo pipefail
+          V=.claude/skills/verify-bordeaux/verify.mjs
+          eval "$(node "$V" up)"
+          trap 'node "$V" down' EXIT
+          node "$V" doctor
+          node "$V" bdx -- post deployment-check 'actions smoke check' --json
+          node "$V" bdx --as 2:bea -- read deployment-check --json > "$RUNNER_TEMP/bordeaux-read.json"
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          const data = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bordeaux-read.json`))
+          assert.equal(data.threads[0].message.text, 'actions smoke check')
+          EOF
+      - name: Save packaged CLI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-verification-${{ github.run_id }}-${{ github.workflow }}
+          path: .verify/
+          include-hidden-files: true
+          if-no-files-found: warn
       # Every group must pass, sync included: a fresh `cf dev` board per run.
       - run: pnpm --filter @dosu/bordeaux conformance --groups core,paging,search,schedules,tasks,inbox,grants,schemas,attachments,watchers,sync,typing
       # The same against a hosted team at its own subdomain (spec 09).

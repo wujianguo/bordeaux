@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
@@ -13,17 +14,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: ci
+    if: >-
+      always() &&
+      (github.event_name == 'pull_request' ||
+       (github.ref == 'refs/heads/main' && needs.ci.result == 'success'))
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.6.2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
+      - name: Require deployment credentials
+        if: github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo '::error::CLOUDFLARE_API_TOKEN is missing'; exit 1; }
+          test "$CLOUDFLARE_ACCOUNT_ID" = '18503a03d3ee1fd75ac41f76c8d155b4' || { echo '::error::Cloudflare account is missing or unexpected'; exit 1; }
       - run: pnpm install --frozen-lockfile
       - name: Generate deployment project
         run: |
@@ -43,13 +60,21 @@ jobs:
             },
             "dependencies": {
               "@dosu/bordeaux": "workspace:*",
-              "@vercel/board": "0.78.0"
+              "@vercel/board": "replaced-from-workspace"
             },
             "devDependencies": {
               "cf": "^1.0.0",
               "wrangler": "^4.168.0"
             }
           }
+          EOF
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const source = JSON.parse(readFileSync('packages/bordeaux/package.json'))
+          const path = 'packages/bordeaux/deploy/package.json'
+          const project = JSON.parse(readFileSync(path))
+          project.dependencies['@vercel/board'] = source.dependencies['@vercel/board']
+          writeFileSync(path, JSON.stringify(project, null, 2))
           EOF
           cat > "$project/cloudflare.config.ts" <<'EOF'
           // A self-hosted bordeaux board at board.apphub.work.
@@ -152,9 +177,38 @@ jobs:
             TailDO: { type: 'durable-object', storage: 'sqlite' },
           })
           EOF
+      - name: Capture existing production resources and rollback version
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/bordeaux-production.py before "$RUNNER_TEMP/bordeaux-production"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Save rollback metadata before deploying
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bordeaux-before-${{ github.run_id }}
+          path: ${{ runner.temp }}/bordeaux-production/before.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Deploy
+        if: github.event_name != 'pull_request'
         working-directory: packages/bordeaux/deploy
         run: ../node_modules/.bin/cf deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify production resources and public entry points
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/bordeaux-production.py after "$RUNNER_TEMP/bordeaux-production"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Save production evidence
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bordeaux-production-${{ github.run_id }}
+          path: ${{ runner.temp }}/bordeaux-production/
+          if-no-files-found: warn
+          retention-days: 90
